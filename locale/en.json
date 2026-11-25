@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Downloads",
+    "description": "A Downloads button and card in the Web GUI: paste a link to download a file, or let an agent start one, and follow a live progress bar with size, speed, remaining time, and a cancel control. Transfers run in the Host, so they continue after the turn that started them, and every session shares the card. It can also watch a file another process is already writing. Adds the download_file, watch_download, and download_control tools.",
+    "detail": "docs/DETAIL.md"
+  }
+}

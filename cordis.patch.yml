@@ -1,0 +1,5 @@
+# dsh-downloads bundle patch: one Host row, plus the client module declared in
+# package.json `dsh.client`.
+- insert:
+    - id: downloads
+      name: dsh-downloads

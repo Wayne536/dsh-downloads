@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "下载",
+    "description": "在 Web 界面右下角提供“下载”按钮和卡片：粘贴链接即可下载文件，也可以让 agent 发起下载，并用进度条实时显示大小、速度、剩余时间和取消按钮。下载在 Host 进程中运行，发起它的回合结束后仍会继续，所有会话共用同一张卡片；还能监视另一个进程正在写入的文件。新增 download_file、watch_download、download_control 三个工具。",
+    "detail": "docs/DETAIL.md"
+  }
+}
