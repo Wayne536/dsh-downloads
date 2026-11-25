@@ -63,3 +63,7 @@ icon.svg            图标
 ## 版本与更新
 
 见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 Wayne536

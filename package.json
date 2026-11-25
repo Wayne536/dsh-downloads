@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Download files with a live progress panel: start a transfer from any session, watch a file another process is writing, and follow speed, size, and ETA in a floating card.",
+  "license": "MIT",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,7 +18,9 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
