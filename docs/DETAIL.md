@@ -13,8 +13,10 @@ The card is also the place to look after a turn ends: transfers keep running, an
 ## Tools
 
 - `download_file` — download an http(s) URL. `path` accepts a file path or an existing directory; a relative path resolves against the session working directory. Without `path`, the file lands in the session working directory. The call returns the download id and target path immediately, or waits when `wait: true` is passed.
-- `watch_download` — follow a file another process is already writing, for example a `curl` started by another session. Pass `total_bytes` when the final size is known so the bar can show a percentage; otherwise the row shows bytes with an indeterminate bar. The row settles after the size stops changing for about eight seconds.
+- `watch_download` — follow a file another process is already writing, or a whole directory whose files are accumulating (a bulk fetcher saving one file per symbol). A directory becomes one aggregate row with the file count, total size, and write speed. Pass `total_bytes` when the final size is known so the bar can show a percentage; otherwise the row shows bytes with an indeterminate bar. The row settles after the size stops changing for about eight seconds.
 - `download_control` — `list`, `cancel` a running id, or `clear` settled rows.
+
+The panel's input accepts both: an `http(s)` URL downloads, and a local path (`H:\...`, `\\...`, `/...`, `~/...`) starts a watch on that file or folder.
 
 Partial data is written to `<target>.part` and renamed into place on success, so a finished name never holds a half-written file. A cancelled transfer removes its `.part` file; a failed one keeps it for inspection.
 
@@ -22,5 +24,5 @@ Partial data is written to `<target>.part` and renamed into place on success, so
 
 - HTTP and HTTPS only; no resume after an interruption, no authentication prompts, and no per-directory choice beyond the `path` argument.
 - The transfer writes where it is told, which can be outside the workspace that the session's file policy restricts; prefer the session working directory.
-- Watching only reports the size the file already has. It cannot know a total the writer never declares, and it treats eight unchanged seconds as the end. Stopping a watch row only stops watching; the file itself is never touched.
+- Watching only reports the size the file already has. It cannot know a total the writer never declares, and it treats eight unchanged seconds as the end. A watched directory sums every file inside it, so unrelated writes in the same folder also count. Stopping a watch row only stops watching; nothing on disk is touched.
 - The panel needs the Web GUI's HTTP server, which every Web and Desktop profile has. A headless composition still gets the tools but no panel.

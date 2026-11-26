@@ -7,7 +7,7 @@
  * session sees the same panel.
  */
 import { createWriteStream } from 'node:fs'
-import { mkdir, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -21,6 +21,7 @@ export const inject = ['tools']
 
 const STATE_PATH = '/plugins/dsh-downloads/state'
 const START_PATH = '/plugins/dsh-downloads/start'
+const WATCH_PATH = '/plugins/dsh-downloads/watch'
 const CANCEL_PATH = '/plugins/dsh-downloads/cancel'
 const CLEAR_PATH = '/plugins/dsh-downloads/clear'
 
@@ -116,6 +117,7 @@ class Job {
     this.status = 'running'
     this.total = 0
     this.received = 0
+    this.files = 0
     this.error = null
     this.startedAt = Date.now()
     this.finishedAt = null
@@ -171,6 +173,7 @@ class Job {
       status: this.status,
       bytes: this.received,
       totalBytes: total,
+      files: this.files,
       percent,
       speed: this.status === 'running' ? Math.round(this.speed) : 0,
       etaSec,
@@ -231,6 +234,64 @@ class Downloads {
     } catch (error) {
       job.settle('error', `cannot read ${job.path}: ${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /**
+   * Follow a whole directory: bulk writers such as a market-data fetcher save
+   * one file per symbol, so their total size is the only progress signal.
+   */
+  startWatchDir(path, label) {
+    const job = new Job('watchdir', path)
+    job.label = label ?? null
+    job.name = basename(path) !== '' ? basename(path) : path
+    this.jobs.set(job.id, job)
+    let busy = false
+    job.timer = setInterval(() => {
+      if (busy) return
+      busy = true
+      void this.#pollDir(job).finally(() => { busy = false })
+    }, WATCH_TICK_MS)
+    if (typeof job.timer.unref === 'function') job.timer.unref()
+    void this.#pollDir(job)
+    return job
+  }
+
+  async #pollDir(job) {
+    if (SETTLED.has(job.status)) return
+    let entries
+    try {
+      entries = await readdir(job.path, { withFileTypes: true })
+    } catch (error) {
+      job.settle('error', `cannot list ${job.path}: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    let bytes = 0
+    let files = 0
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      try {
+        const info = await stat(join(job.path, entry.name))
+        bytes += info.size
+        files += 1
+      } catch {
+        /* a writer may have moved or deleted the file mid-scan */
+      }
+    }
+    job.files = files
+    if (bytes === job.received) {
+      job.stallTicks += 1
+      if (job.stallTicks >= WATCH_STALL_TICKS) job.settle('done')
+      return
+    }
+    job.stallTicks = 0
+    job.observe(bytes)
+  }
+
+  /** Watch a file, or aggregate a directory. */
+  async watchPath(path, totalBytes, label) {
+    const info = await stat(path)
+    if (info.isDirectory()) return this.startWatchDir(path, label)
+    return this.startWatch(path, totalBytes, label)
   }
 
   async #download(job, url) {
@@ -537,15 +598,15 @@ function registerTools(ctx, downloads, getWorkingDirectory) {
 
   ctx.tools.register({
     name: 'watch_download',
-    description: 'Watch a file another process or session is currently writing, such as a shell curl or a package manager, and show its growth as a progress bar in the Downloads panel. Pass total_bytes when the expected size is known so the bar can show a percentage; otherwise it shows bytes and an indeterminate bar. The row settles after the size stops growing.',
+    description: 'Watch work another process or session is doing and show it as a progress bar in the Downloads panel. Pass the path of a file that is being written, or the path of a directory whose files are accumulating (a bulk fetcher saving one file per symbol), which becomes one aggregate row with the file count and total size. Pass total_bytes when the final size is known so the bar can show a percentage; otherwise it shows bytes and an indeterminate bar. A row settles after the size stops growing.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'Absolute path of the file being written.' },
-        total_bytes: { type: 'integer', description: 'Expected final size in bytes, when known.' },
-        label: { type: 'string', description: 'Name to show for this row instead of the file name.' },
+        path: { type: 'string', description: 'Absolute path of the file being written, or of a directory to aggregate.' },
+        total_bytes: { type: 'integer', description: 'Expected final size in bytes, when known. Ignored for a directory.' },
+        label: { type: 'string', description: 'Name to show for this row instead of the file or directory name.' },
       },
     },
     output: {
@@ -555,10 +616,10 @@ function registerTools(ctx, downloads, getWorkingDirectory) {
     async execute(args) {
       if (typeof args.path !== 'string' || args.path.trim() === '') throw new Error('path must be a non-empty string')
       const target = isAbsolute(args.path) ? args.path : resolve(args.path)
-      await stat(target).catch(error => {
-        throw new Error(`cannot read ${target}: ${error instanceof Error ? error.message : String(error)}`)
+      const job = await downloads.watchPath(target, args.total_bytes, args.label).catch(error => {
+        if (error instanceof Error && error.code === 'ENOENT') throw new Error(`path does not exist: ${target}`)
+        throw error
       })
-      const job = downloads.startWatch(target, args.total_bytes, args.label)
       return summarize(job)
     },
   })
@@ -676,6 +737,36 @@ function registerRoutes(ctx, downloads) {
       })()
     },
   }), `dsh-downloads: POST ${START_PATH}`)
+
+  // Watch an existing file, or aggregate a directory, from the panel's input.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: WATCH_PATH,
+    handler: (req, res) => {
+      if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden', code: 'forbidden' })
+      if (req.method !== 'POST') return sendMethodNotAllowed(res, ['POST'])
+      void (async () => {
+        try {
+          const body = await readJson(req)
+          const raw = typeof body.path === 'string' ? body.path.trim() : ''
+          if (raw === '') return sendJson(res, 400, { error: 'path is required', code: 'invalid_path' })
+          const target = isAbsolute(raw) ? raw : resolve(raw)
+          try {
+            await stat(target)
+          } catch {
+            return sendJson(res, 404, { error: `cannot read ${target}`, code: 'invalid_path' })
+          }
+          const job = await downloads.watchPath(target, body.total_bytes, body.label)
+          sendJson(res, 200, { id: job.id, path: job.path, kind: job.kind })
+        } catch (error) {
+          sendJson(res, 500, {
+            error: error instanceof Error ? error.message : String(error),
+            code: 'watch_failed',
+          })
+        }
+      })()
+    },
+  }), `dsh-downloads: POST ${WATCH_PATH}`)
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

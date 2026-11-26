@@ -13,7 +13,7 @@ Downloads plugin for DeepSeek Harness: a floating progress card plus `download_f
 - **右下角下载卡片**：粘贴 http(s) 链接即可下载，文件保存到系统「下载」文件夹；同名文件自动变成 `xxx (1).bin`，不覆盖。
 - **实时进度条**：百分比、速度、剩余时间；进行中可取消，结束后可「清除已完成」；可收成一枚显示总体进度的小胶囊。
 - **跨会话**：下载在 Host 进程里运行，发起它的回合结束后仍继续，所有会话共用同一张卡片。
-- **监视外部下载**：对另一个进程正在写入的文件跑 `watch_download`，按文件增长画进度条；知道总大小时显示百分比，否则显示不定进度。
+- **监视外部下载**：对另一个进程正在写入的**文件**或**文件夹**跑 `watch_download`，按增长画进度条；目录会聚合成一行，显示文件数、总大小和速度。面板输入框里粘贴路径同样可以监视。
 - **安全落盘**：先写 `<目标>.part`，成功后改名；取消会删掉临时文件，失败保留供检查。
 
 ## 安装
@@ -31,7 +31,7 @@ Downloads plugin for DeepSeek Harness: a floating progress card plus `download_f
 | 工具 | 说明 |
 |---|---|
 | `download_file` | 下载 http(s) URL。`path` 可以是文件或已存在的目录，相对路径按会话工作目录解析；不给 `path` 时落在会话工作目录。默认立即返回，`wait: true` 等到结束（`timeout_ms` 默认 120000）。 |
-| `watch_download` | 监视另一个进程正在写入的文件。可传 `total_bytes` 让进度条显示百分比；停止增长约 8 秒后自动结束。「停止监视」不会碰文件本身。 |
+| `watch_download` | 监视另一个进程正在写入的文件，或整个文件夹。目录会聚合成一行（文件数、总大小、速度）。可传 `total_bytes` 让进度条显示百分比；停止增长约 8 秒后自动结束。「停止监视」不会碰文件本身。 |
 | `download_control` | `list` 列出任务，`cancel` 取消某个 id，`clear` 清除已结束的行。 |
 
 示例：
@@ -39,7 +39,10 @@ Downloads plugin for DeepSeek Harness: a floating progress card plus `download_f
 ```
 download_file(url="https://example.com/big.iso", path="H:\\workspace\\big.iso")
 watch_download(path="C:\\Users\\me\\Downloads\\game.part", total_bytes=1073741824)
+watch_download(path="H:\\workspace\\quant\\data\\alpaca1m")
 ```
+
+面板输入框同样两种都收：链接直接下载，`H:\...` 这类路径直接监视。
 
 ## 目录结构
 

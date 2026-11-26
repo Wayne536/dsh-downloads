@@ -14,6 +14,7 @@ window.__ModuleLoader__.load({
     const NS = 'downloads'
     const STATE_URL = '/plugins/dsh-downloads/state'
     const START_URL = '/plugins/dsh-downloads/start'
+    const WATCH_URL = '/plugins/dsh-downloads/watch'
     const CANCEL_URL = '/plugins/dsh-downloads/cancel'
     const CLEAR_URL = '/plugins/dsh-downloads/clear'
     /** Poll cadence while a transfer runs, and while nothing does. */
@@ -35,11 +36,13 @@ window.__ModuleLoader__.load({
       'status.cancelled': '已取消',
       'status.watching': '监视中',
       'meta.remaining': '剩',
-      'hint.url': '粘贴下载链接',
-      'hint.location': '保存到系统“下载”文件夹',
+      'meta.files': '个文件',
+      'hint.url': '粘贴下载链接，或文件夹路径',
+      'hint.location': '链接下载到「下载」文件夹，贴路径可监视',
       'hint.empty': '还没有下载任务',
       'hint.offline': '无法读取下载状态，正在重试…',
       'error.invalidUrl': '只支持 http(s) 链接',
+      'error.invalidPath': '这个路径不存在',
       'error.forbidden': '请求被拒绝',
       'error.generic': '无法开始这个下载',
     }
@@ -59,11 +62,13 @@ window.__ModuleLoader__.load({
       'status.cancelled': 'Cancelled',
       'status.watching': 'Watching',
       'meta.remaining': 'left',
-      'hint.url': 'Paste a download link',
-      'hint.location': 'Saved to your Downloads folder',
+      'meta.files': 'files',
+      'hint.url': 'Paste a link, or a folder path',
+      'hint.location': 'Links save to Downloads; paste a path to watch',
       'hint.empty': 'No downloads yet',
       'hint.offline': "Can't read download state; retrying…",
       'error.invalidUrl': 'Only http(s) links are supported',
+      'error.invalidPath': 'That path does not exist',
       'error.forbidden': 'The request was rejected',
       'error.generic': 'Could not start this download',
     }
@@ -301,26 +306,37 @@ window.__ModuleLoader__.load({
       if (item.status === 'done') return t('status.done')
       if (item.status === 'error') return t('status.error')
       if (item.status === 'cancelled') return t('status.cancelled')
-      if (item.kind === 'watch') return t('status.watching')
+      if (item.kind === 'watch' || item.kind === 'watchdir') return t('status.watching')
       return ''
     }
 
     /** The row's right-hand detail. */
     function statusDetail(item, t) {
-      const parts = []
+      const size = formatBytes(item.bytes)
+      const speed = formatSpeed(item.speed)
       if (item.status === 'running') {
+        if (item.kind === 'watchdir') {
+          const parts = [`${item.files} ${t('meta.files')}`, size]
+          if (speed !== '') parts.push(speed)
+          return parts.join(' · ')
+        }
+        const parts = []
         if (item.percent !== null) parts.push(`${item.percent}%`)
-        const speed = formatSpeed(item.speed)
         if (speed !== '') parts.push(speed)
         if (item.etaSec !== null) parts.push(`${t('meta.remaining')} ${formatEta(item.etaSec)}`)
-        if (parts.length === 0) parts.push(formatBytes(item.bytes))
+        if (parts.length === 0) parts.push(size)
         return parts.join(' · ')
       }
       if (item.status === 'error') return item.error === null ? '' : item.error
-      const size = formatBytes(item.bytes)
+      if (item.kind === 'watchdir') return `${item.files} ${t('meta.files')} · ${size}`
       if (item.status === 'cancelled') return size
       const elapsed = formatElapsed(item.elapsedMs)
       return elapsed === '' ? size : `${size} · ${elapsed}`
+    }
+
+    /** Whether typed text names a local path rather than a URL. */
+    function looksLikePath(value) {
+      return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/') || value.startsWith('~/')
     }
 
     /** The status color for one row: settled rows recede, only failure stays loud. */
@@ -427,11 +443,12 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Localized text for a Host start error, falling back to its message. */
-    function startErrorText(t, code, message) {
+    /** Localized text for a Host request error, falling back to its message. */
+    function requestErrorText(t, code, message) {
       if (code === 'invalid_url') return t('error.invalidUrl')
+      if (code === 'invalid_path') return t('error.invalidPath')
       if (code === 'forbidden') return t('error.forbidden')
-      if (code === 'directory_failed' || code === 'start_failed') return t('error.generic')
+      if (code === 'directory_failed' || code === 'start_failed' || code === 'watch_failed') return t('error.generic')
       return message
     }
 
@@ -534,20 +551,21 @@ window.__ModuleLoader__.load({
 
       const submit = async event => {
         if (event !== undefined && event !== null) event.preventDefault()
-        const url = draft.trim()
-        if (url === '' || busy) return
+        const value = draft.trim()
+        if (value === '' || busy) return
+        const watchPath = looksLikePath(value)
         setBusy(true)
         setFormError('')
         try {
-          const response = await fetch(START_URL, {
+          const response = await fetch(watchPath ? WATCH_URL : START_URL, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             credentials: 'same-origin',
-            body: JSON.stringify({ url }),
+            body: JSON.stringify(watchPath ? { path: value } : { url: value }),
           })
           const data = await response.json().catch(() => ({}))
           if (!response.ok) {
-            throw new Error(startErrorText(t, data.code, typeof data.error === 'string' ? data.error : `HTTP ${response.status}`))
+            throw new Error(requestErrorText(t, data.code, typeof data.error === 'string' ? data.error : `HTTP ${response.status}`))
           }
           setDraft('')
           setOpen(true)
@@ -659,7 +677,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.addRow },
             h('form', { style: styles.form, onSubmit: submit },
               h('input', {
-                type: 'url',
+                type: 'text',
                 ref: inputRef,
                 value: draft,
                 placeholder: t('hint.url'),
