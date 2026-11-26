@@ -14,6 +14,7 @@ Downloads plugin for DeepSeek Harness: a floating progress card plus `download_f
 - **实时进度条**：百分比、速度、剩余时间；进行中可取消，结束后可「清除已完成」；可收成一枚显示总体进度的小胶囊。
 - **跨会话**：下载在 Host 进程里运行，发起它的回合结束后仍继续，所有会话共用同一张卡片。
 - **监视外部下载**：对另一个进程正在写入的**文件**或**文件夹**跑 `watch_download`，按增长画进度条；目录会聚合成一行，显示文件数、总大小和速度。面板输入框里粘贴路径同样可以监视。
+- **常驻监视目录**：把目录设成常驻（`POST /plugins/dsh-downloads/resident`，`{"path": "...", "enabled": true}`）后，它一增长面板就自动出现一行，不用每次手动贴路径；删除文件不会误报。常驻列表保存在 `<DSH_HOME>/storages/dsh-downloads/resident.json`，重启后自动恢复。
 - **安全落盘**：先写 `<目标>.part`，成功后改名；取消会删掉临时文件，失败保留供检查。
 
 ## 安装

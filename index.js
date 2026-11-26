@@ -7,7 +7,7 @@
  * session sees the same panel.
  */
 import { createWriteStream } from 'node:fs'
-import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -22,11 +22,16 @@ export const inject = ['tools']
 const STATE_PATH = '/plugins/dsh-downloads/state'
 const START_PATH = '/plugins/dsh-downloads/start'
 const WATCH_PATH = '/plugins/dsh-downloads/watch'
+const RESIDENT_PATH = '/plugins/dsh-downloads/resident'
 const CANCEL_PATH = '/plugins/dsh-downloads/cancel'
 const CLEAR_PATH = '/plugins/dsh-downloads/clear'
 
 /** Watch polling cadence, in milliseconds. */
 const WATCH_TICK_MS = 1000
+/** Resident directory cadence: how often a always-on folder is checked. */
+const RESIDENT_TICK_MS = 2000
+/** Files one directory scan may touch before it stops. */
+const SCAN_BUDGET = 20_000
 /** Consecutive unchanged watch ticks before a watched file counts as settled. */
 const WATCH_STALL_TICKS = 8
 /** Rows the panel may show at once. */
@@ -37,6 +42,16 @@ const SETTLED_TTL_MS = 5 * 60_000
 const DEFAULT_WAIT_MS = 120_000
 /** Longest accepted `wait` budget. */
 const MAX_WAIT_MS = 30 * 60_000
+
+/** The Home directory this Harness runs from. */
+function dshHome() {
+  const profile = process.env.DSH_PROFILE_DIR
+  if (typeof profile === 'string' && profile !== '') return dirname(dirname(profile))
+  return join(homedir(), '.dsh')
+}
+
+/** Where always-on watched directories persist. */
+const RESIDENT_FILE = join(dshHome(), 'storages', 'dsh-downloads', 'resident.json')
 
 /** A settled download status. */
 const SETTLED = new Set(['done', 'error', 'cancelled'])
@@ -91,6 +106,44 @@ async function exists(path) {
   } catch {
     return false
   }
+}
+
+/**
+ * Total bytes and file count under one path, walking subdirectories so a data
+ * root that holds one folder per dataset still reports real growth.
+ * @param root - absolute directory.
+ * @returns the aggregate, bounded by {@link SCAN_BUDGET} files.
+ */
+async function scanDirectory(root) {
+  let bytes = 0
+  let files = 0
+  const stack = [root]
+  while (stack.length > 0 && files < SCAN_BUDGET) {
+    const dir = stack.pop()
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (files >= SCAN_BUDGET) break
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        stack.push(full)
+        continue
+      }
+      if (!entry.isFile()) continue
+      try {
+        const info = await stat(full)
+        bytes += info.size
+        files += 1
+      } catch {
+        /* a writer may have moved or deleted the file mid-scan */
+      }
+    }
+  }
+  return { bytes, files }
 }
 
 /** A target that does not overwrite an existing file. */
@@ -185,11 +238,122 @@ class Job {
   }
 }
 
+/** An always-on folder: materializes a panel row whenever the folder grows. */
+class ResidentWatch {
+  constructor(downloads, entry) {
+    this.downloads = downloads
+    this.path = entry.path
+    this.label = typeof entry.label === 'string' && entry.label.trim() !== '' ? entry.label.trim() : null
+    this.lastSize = null
+    this.lastFiles = 0
+    this.job = null
+    this.busy = false
+    this.timer = null
+  }
+
+  /** Begin polling the folder; idempotent. */
+  start() {
+    if (this.timer !== null) return
+    this.timer = setInterval(() => {
+      if (this.busy) return
+      this.busy = true
+      void this.tick().finally(() => { this.busy = false })
+    }, RESIDENT_TICK_MS)
+    if (typeof this.timer.unref === 'function') this.timer.unref()
+    void this.tick()
+  }
+
+  /** Stop polling; an active row is left to its own poller. */
+  stop() {
+    if (this.timer !== null) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  }
+
+  /** Open a new row when the folder grew after being quiet. */
+  async tick() {
+    let scan
+    try {
+      scan = await scanDirectory(this.path)
+    } catch {
+      return
+    }
+    const previous = this.lastSize
+    const previousFiles = this.lastFiles
+    this.lastSize = scan.bytes
+    this.lastFiles = scan.files
+    if (previous === null) return
+    // Only growth opens a row; deleting files must not look like a transfer.
+    if (scan.bytes <= previous && scan.files <= previousFiles) return
+    if (this.job === null || SETTLED.has(this.job.status)) {
+      this.job = this.downloads.startWatchDir(this.path, this.label)
+    }
+  }
+}
+
 /** The process-wide download registry. */
 class Downloads {
   constructor(config) {
     this.config = config
     this.jobs = new Map()
+    this.resident = new Map()
+  }
+
+  /** Load the always-on directories and start their monitors. */
+  async loadResident() {
+    let entries = []
+    try {
+      const parsed = JSON.parse(await readFile(RESIDENT_FILE, 'utf8'))
+      if (Array.isArray(parsed)) entries = parsed
+    } catch {
+      /* no saved list yet */
+    }
+    for (const entry of entries) {
+      if (entry === null || typeof entry !== 'object' || typeof entry.path !== 'string') continue
+      if (this.resident.has(entry.path)) continue
+      const monitor = new ResidentWatch(this, entry)
+      this.resident.set(entry.path, monitor)
+      monitor.start()
+    }
+  }
+
+  /** The always-on directories, as the panel's settings route reports them. */
+  residentEntries() {
+    return [...this.resident.values()].map(monitor => ({
+      path: monitor.path,
+      label: monitor.label,
+      watching: monitor.job !== null && !SETTLED.has(monitor.job.status),
+    }))
+  }
+
+  /** Add or remove one always-on directory and persist the list. */
+  async setResident(path, label, enabled) {
+    const existing = this.resident.get(path)
+    if (enabled) {
+      if (existing === undefined) {
+        const monitor = new ResidentWatch(this, { path, label })
+        this.resident.set(path, monitor)
+        monitor.start()
+      } else if (typeof label === 'string' && label.trim() !== '') {
+        existing.label = label.trim()
+      }
+    } else if (existing !== undefined) {
+      existing.stop()
+      this.resident.delete(path)
+    }
+    await this.#persistResident()
+    return this.residentEntries()
+  }
+
+  async #persistResident() {
+    const entries = [...this.resident.values()].map(monitor => ({ path: monitor.path, label: monitor.label }))
+    try {
+      await mkdir(dirname(RESIDENT_FILE), { recursive: true })
+      await writeFile(RESIDENT_FILE, JSON.stringify(entries, null, 2), 'utf8')
+    } catch {
+      /* persistence is best effort; the running monitors stay */
+    }
   }
 
   /** Start an HTTP(S) download into `target`; the returned job runs in the background. */
@@ -258,33 +422,21 @@ class Downloads {
 
   async #pollDir(job) {
     if (SETTLED.has(job.status)) return
-    let entries
+    let scan
     try {
-      entries = await readdir(job.path, { withFileTypes: true })
+      scan = await scanDirectory(job.path)
     } catch (error) {
       job.settle('error', `cannot list ${job.path}: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    let bytes = 0
-    let files = 0
-    for (const entry of entries) {
-      if (!entry.isFile()) continue
-      try {
-        const info = await stat(join(job.path, entry.name))
-        bytes += info.size
-        files += 1
-      } catch {
-        /* a writer may have moved or deleted the file mid-scan */
-      }
-    }
-    job.files = files
-    if (bytes === job.received) {
+    job.files = scan.files
+    if (scan.bytes === job.received) {
       job.stallTicks += 1
       if (job.stallTicks >= WATCH_STALL_TICKS) job.settle('done')
       return
     }
     job.stallTicks = 0
-    job.observe(bytes)
+    job.observe(scan.bytes)
   }
 
   /** Watch a file, or aggregate a directory. */
@@ -399,6 +551,8 @@ class Downloads {
 
   /** Stop every timer and request. */
   dispose() {
+    for (const monitor of this.resident.values()) monitor.stop()
+    this.resident.clear()
     for (const job of this.jobs.values()) {
       if (job.controller !== null) job.controller.abort()
       if (job.timer !== null) clearInterval(job.timer)
@@ -738,6 +892,43 @@ function registerRoutes(ctx, downloads) {
     },
   }), `dsh-downloads: POST ${START_PATH}`)
 
+  // Always-on directories: list them, or switch one on or off.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: RESIDENT_PATH,
+    handler: (req, res) => {
+      if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden', code: 'forbidden' })
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        return sendJson(res, 200, { dirs: downloads.residentEntries() })
+      }
+      if (req.method !== 'POST') return sendMethodNotAllowed(res, ['GET', 'POST'])
+      void (async () => {
+        try {
+          const body = await readJson(req)
+          const raw = typeof body.path === 'string' ? body.path.trim() : ''
+          if (raw === '') return sendJson(res, 400, { error: 'path is required', code: 'invalid_path' })
+          const target = isAbsolute(raw) ? raw : resolve(raw)
+          const enabled = body.enabled !== false
+          if (enabled) {
+            try {
+              const info = await stat(target)
+              if (!info.isDirectory()) return sendJson(res, 400, { error: 'not a directory', code: 'invalid_path' })
+            } catch {
+              return sendJson(res, 404, { error: `cannot read ${target}`, code: 'invalid_path' })
+            }
+          }
+          const dirs = await downloads.setResident(target, body.label, enabled)
+          sendJson(res, 200, { dirs })
+        } catch (error) {
+          sendJson(res, 500, {
+            error: error instanceof Error ? error.message : String(error),
+            code: 'resident_failed',
+          })
+        }
+      })()
+    },
+  }), `dsh-downloads: ${RESIDENT_PATH}`)
+
   // Watch an existing file, or aggregate a directory, from the panel's input.
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -815,6 +1006,7 @@ function registerRoutes(ctx, downloads) {
 export function apply(ctx) {
   const downloads = new Downloads({})
   ctx.effect(() => () => downloads.dispose(), 'dsh-downloads: registry')
+  void downloads.loadResident()
 
   // Both neighbors are optional: the panel is absent in a composition without a
   // web server, and a session directory is absent without the working-directory

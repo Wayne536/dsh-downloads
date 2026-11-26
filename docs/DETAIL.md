@@ -18,6 +18,12 @@ The card is also the place to look after a turn ends: transfers keep running, an
 
 The panel's input accepts both: an `http(s)` URL downloads, and a local path (`H:\...`, `\\...`, `/...`, `~/...`) starts a watch on that file or folder.
 
+## Always-on folders
+
+`POST /plugins/dsh-downloads/resident` with `{"path": "…", "enabled": true}` makes a folder always-on: the panel polls it every two seconds and opens a row by itself the moment its contents grow, so a download started by another tool shows up without anyone pasting a path first. `enabled: false` removes it, and `GET` on the same route lists what is registered.
+
+Only growth opens a row — a larger total or more files. Deleting files does not look like a transfer. The list persists in `<DSH_HOME>/storages/dsh-downloads/resident.json`, so it survives a plugin reload and an app restart. A directory scan walks subdirectories (up to 20 000 files), so a data root holding one folder per dataset still reports the real total.
+
 Partial data is written to `<target>.part` and renamed into place on success, so a finished name never holds a half-written file. A cancelled transfer removes its `.part` file; a failed one keeps it for inspection.
 
 ## Limits

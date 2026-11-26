@@ -1,6 +1,6 @@
 {
   "name": "dsh-downloads",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Download files with a live progress panel: start a transfer from any session, watch a file another process is writing, and follow speed, size, and ETA in a floating card.",
